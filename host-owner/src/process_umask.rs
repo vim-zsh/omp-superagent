@@ -6,7 +6,7 @@
 //! owner-only. Normalizing at process startup propagates the mask to every
 //! child process the binary spawns, including remote worker transports.
 
-use rustix::fs::Mode;
+use rustix::fs::{Mode, RawMode};
 use rustix::process::umask;
 
 const PRIVATE_BITS: u32 = 0o022;
@@ -19,7 +19,8 @@ pub(crate) fn normalize() {
     // The only way to read the mask is to set it; startup is single-threaded,
     // so the momentary clear cannot race other file creation.
     let current = umask(Mode::empty());
-    umask(current | Mode::from_raw_mode(PRIVATE_BITS));
+    // RawMode is u32 on Linux but u16 on macOS; the private bits fit either.
+    umask(current | Mode::from_raw_mode(PRIVATE_BITS as RawMode));
 }
 
 #[cfg(test)]
@@ -39,7 +40,7 @@ mod tests {
     const CHILD_ENV: &str = "OMP_PROCESS_UMASK_TEST_CHILD";
 
     fn created_mode(mask: u32) -> u32 {
-        umask(Mode::from_raw_mode(mask));
+        umask(Mode::from_raw_mode(mask as rustix::fs::RawMode));
         normalize();
         let path = env::temp_dir().join(format!("omp-umask-test-{}", process::id()));
         File::create(&path).expect("create probe file");
