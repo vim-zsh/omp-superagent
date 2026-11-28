@@ -1,3 +1,6 @@
+#[path = "../../host-owner/src/process_umask.rs"]
+mod process_umask;
+
 use std::{
     env,
     os::unix::process::CommandExt,
@@ -152,6 +155,7 @@ fn execute(args: Args) -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    process_umask::normalize();
     let mut args = env::args().skip(1);
     let result = match args.next().as_deref() {
         Some("--help" | "-h") | None => {

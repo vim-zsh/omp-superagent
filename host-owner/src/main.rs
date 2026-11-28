@@ -5,6 +5,7 @@ mod inventory;
 mod journal_format;
 #[path = "../../native-journal/scan.rs"]
 mod journal_scan;
+mod process_umask;
 mod owner;
 mod projection;
 mod rpc_chunk;
@@ -18,6 +19,7 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    process_umask::normalize();
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next().map(PathBuf::from) else {
         eprintln!("Usage: omp-host-owner <absolute owner.json>");
