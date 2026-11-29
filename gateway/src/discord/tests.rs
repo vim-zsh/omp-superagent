@@ -182,6 +182,13 @@ async fn rest(AxumState(fixture): AxumState<RestFixture>, request: Request) -> R
         ("PUT", path) if path.contains("/reactions/") => {
             return StatusCode::NO_CONTENT.into_response();
         }
+        ("POST", path) if path.ends_with("/typing") => {
+            fixture.emitted.send((path.to_owned(), body)).unwrap();
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        ("DELETE", path) if path.contains("/reactions/") => {
+            return StatusCode::NO_CONTENT.into_response();
+        }
         ("PUT", path) if path.contains("/thread-members/") => {
             fixture.emitted.send((path.to_owned(), body)).unwrap();
             return StatusCode::NO_CONTENT.into_response();
@@ -345,6 +352,7 @@ async fn discord_fixture_with_store(mut config: Value, store: &Arc<Store>) -> (
                 voice,
                 cards: Cards::default(),
                 purpose_lock: Mutex::new(()),
+                typing: Mutex::new(outputs::Typing::new()),
                 presence: Presence::default(),
             }),
             task: Mutex::new(None),
@@ -1435,5 +1443,53 @@ async fn discord_thread_creation_failure_sends_no_membership_put_or_repeat_post(
     );
 
     hub.stop().await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn typing_indicator_runs_per_channel_until_the_last_lane_is_idle() {
+    let temporary = Temp::new();
+    let store = Arc::new(Store::open(&temporary.0).unwrap());
+    let (hub, ws, mut observed, _, server, _, state) =
+        discord_fixture_with_store(json!({"discord":{}}), &store).await;
+    let _socket = addressing_tests::start(&hub, &ws, false).await;
+
+    let reference = |id: &str| {
+        read(&json!({
+            "route": {"platform":"discord","accountId":"71","authorityId":"42",
+                "guildId":"77","channelId":"88","threadId":null},
+            "messageId": id,
+        }))
+        .unwrap()
+    };
+    let typing = "/channels/88/typing";
+
+    // The first thinking lane posts typing at once and owns the single loop.
+    state.activity(&reference("301"), outputs::Activity::Thinking).await.unwrap();
+    received(&mut observed, typing).await;
+    assert_eq!(state.typing.lock().await.lanes("88"), 1);
+
+    // A second lane in the same channel reuses the loop instead of spawning one.
+    state.activity(&reference("302"), outputs::Activity::Thinking).await.unwrap();
+    assert_eq!(state.typing.lock().await.lanes("88"), 2);
+    assert!(observed.try_recv().is_err(), "a second lane must not spawn another loop");
+
+    // The loop survives while one lane is still thinking.
+    state.activity(&reference("301"), outputs::Activity::Idle).await.unwrap();
+    assert_eq!(state.typing.lock().await.lanes("88"), 1);
+
+    // When the last lane is idle the channel entry is gone and the loop is cancelled.
+    state.activity(&reference("302"), outputs::Activity::Idle).await.unwrap();
+    assert_eq!(state.typing.lock().await.lanes("88"), 0);
+
+    // A fresh lane afterwards starts a new loop.
+    state.activity(&reference("303"), outputs::Activity::Thinking).await.unwrap();
+    received(&mut observed, typing).await;
+    assert_eq!(state.typing.lock().await.lanes("88"), 1);
+
+    // Stopping the adapter cancels outstanding loops and clears the bookkeeping.
+    hub.stop().await.unwrap();
+    assert_eq!(state.typing.lock().await.lanes("88"), 0);
+    assert!(observed.try_recv().is_err(), "no typing post may arrive after stop");
     server.abort();
 }

@@ -1,0 +1,53 @@
+name: Build Gateway
+
+on:
+  push:
+    branches: [main, typing-indicator, typing-indicator-v17]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.99.1'
+
+jobs:
+  build:
+    name: Build gateway (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            artifact-name: gateway-linux-x64
+            binary: gateway/target/release/omp-gateway
+          - os: macos-latest
+            target: darwin-arm64
+            artifact-name: gateway-darwin-arm64
+            binary: gateway/target/release/omp-gateway
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Rust toolchain
+        run: rustup default "$RUST_VERSION"
+      - name: Reuse Rust build dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            host-owner
+            gateway
+          shared-key: source-build-${{ hashFiles('scripts/build-host-owner.ts', '.cargo/config.toml') }}
+          env-vars: ImageOS ImageVersion
+          cache-bin: "false"
+      - name: Build gateway release binary
+        run: cargo build --release
+        working-directory: gateway
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error

@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, typing-indicator-v17]
     tags: ["v*"]
   workflow_dispatch:
     inputs:

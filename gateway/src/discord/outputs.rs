@@ -1,9 +1,12 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, Response, Url, multipart};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
+use tokio_util::sync::CancellationToken;
 
 use crate::picker::Picker;
 use crate::result_attachment::VerifiedResultAttachment;
@@ -20,6 +23,75 @@ const MESSAGE_LIMIT: usize = 2_000;
 const MESSAGE_PARTS: usize = 5;
 // Leave time to persist and return the receipt before the head's 30 s IPC timeout.
 pub(super) const OUTPUT_SEND_BUDGET: Duration = Duration::from_secs(25);
+/// Typing lapses after ~10 s; the loop refreshes it before the gap is visible.
+const TYPING_INTERVAL: Duration = Duration::from_secs(8);
+
+/// Per-channel bookkeeping for typing loops: each lane is one input message
+/// currently thinking in this channel. The loop runs while a lane remains.
+pub(super) struct Typing {
+    channels: HashMap<String, TypingChannel>,
+}
+
+struct TypingChannel {
+    lanes: HashSet<String>,
+    cancel: CancellationToken,
+}
+
+impl Typing {
+    pub fn new() -> Self {
+        Self { channels: HashMap::new() }
+    }
+
+    /// True when this lane opens the first typing activity in the channel,
+    /// so the caller starts the loop exactly once per channel.
+    fn add_lane(&mut self, channel_id: &str, lane: &str) -> bool {
+        let entry = self.channels.entry(channel_id.to_owned()).or_insert_with(|| TypingChannel {
+            lanes: HashSet::new(),
+            cancel: CancellationToken::new(),
+        });
+        entry.lanes.insert(lane.to_owned()) && entry.lanes.len() == 1
+    }
+
+    fn remove_lane(&mut self, channel_id: &str, lane: &str) {
+        if let Some(entry) = self.channels.get_mut(channel_id)
+            && entry.lanes.remove(lane)
+            && entry.lanes.is_empty()
+        {
+            entry.cancel.cancel();
+            self.channels.remove(channel_id);
+        }
+    }
+
+    pub fn stop_all(&mut self) {
+        for (_, entry) in self.channels.drain() {
+            entry.cancel.cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Typing {
+    pub(super) fn lanes(&self, channel_id: &str) -> usize {
+        self.channels.get(channel_id).map_or(0, |entry| entry.lanes.len())
+    }
+}
+
+/// Posts typing at once, then keeps refreshing it until the channel's lanes are done.
+async fn typing_loop(rest: Arc<Rest>, channel_id: String, cancel: CancellationToken) {
+    loop {
+        let delay = match rest.typing(&channel_id).await {
+            Ok(()) => TYPING_INTERVAL,
+            Err(error) => error
+                .retry_after_ms
+                .map_or(TYPING_INTERVAL, |ms| Duration::from_millis(ms).max(TYPING_INTERVAL)),
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            () = tokio::time::sleep(delay) => (),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +481,19 @@ impl State {
             ));
         }
         let channel = self.destination(&source.route).await?;
+        let lane = &source.message_id;
+        match activity {
+            Activity::Thinking => {
+                let mut typing = self.typing.lock().await;
+                if typing.add_lane(&channel.id, lane) {
+                    let cancel = typing.channels[&channel.id].cancel.clone();
+                    let rest = Arc::clone(&self.rest);
+                    tokio::spawn(typing_loop(rest, channel.id.clone(), cancel));
+                }
+            }
+            Activity::Idle => self.typing.lock().await.remove_lane(&channel.id, lane),
+            Activity::Received => (),
+        }
         let (method, emoji) = match activity {
             Activity::Received => (Method::PUT, "%F0%9F%91%80"),
             Activity::Thinking => (Method::PUT, "%F0%9F%92%AD"),

@@ -166,6 +166,11 @@ impl Rest {
         check(send(request).await?, None).await.map(|_| ())
     }
 
+    /// Discord shows a channel as typing for about ten seconds per post.
+    pub async fn typing(&self, channel_id: &str) -> Effect<()> {
+        Self::empty(self.request(Method::POST, &format!("channels/{channel_id}/typing"))).await
+    }
+
     pub async fn callback(&self, interaction: &Interaction, body: Value) -> Effect<()> {
         // The URL is a per-interaction credential; never put it in diagnostics.
         if !snowflake(&interaction.id)

@@ -41,6 +41,7 @@ mod voice;
 
 use approvals::Cards;
 use model::{Channel, Route, read, snowflake};
+use outputs::Typing;
 use presence::Presence;
 use rest::{Rest, broken};
 use supervisor::Task;
@@ -92,6 +93,7 @@ struct State {
     cards: Cards,
     purpose_lock: Mutex<()>,
     presence: Presence,
+    typing: Mutex<Typing>,
     stopping: AtomicBool,
 }
 
@@ -128,6 +130,7 @@ impl Discord {
                 voice,
                 cards: Cards::default(),
                 purpose_lock: Mutex::new(()),
+                typing: Mutex::new(Typing::new()),
                 presence: Presence::default(),
                 stopping: AtomicBool::new(false),
             }),
@@ -156,6 +159,7 @@ impl Adapter for Discord {
         if let Some(task) = running.take() {
             task.stop().await;
         }
+        self.state.typing.lock().await.stop_all();
         self.state.cards.clear().await;
         Ok(())
     }
